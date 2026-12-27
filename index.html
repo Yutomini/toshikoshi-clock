@@ -187,9 +187,28 @@
             opacity: 1;
             transform: translateX(-50%) translateY(0);
         }
+
+        .sync-badge {
+            position: fixed;
+            top: calc(12px + env(safe-area-inset-top));
+            left: calc(12px + env(safe-area-inset-left));
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            color: rgba(148, 163, 184, 0.78);
+            background: rgba(15, 23, 42, 0.45);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            z-index: 15;
+            pointer-events: none;
+        }
+
+        body.force-hidden .sync-badge {
+            display: none;
+        }
     </style>
 </head>
 <body>
+    <div class="sync-badge" id="syncBadge">時刻: 端末同期中</div>
     <main class="stage" id="stage">
         <div class="clock-box" aria-label="現在時刻">
             <span id="hh">00</span>
@@ -212,6 +231,7 @@
     <div class="controls" id="controlsBar">
         <button type="button" id="toggleSignalBtn"><span id="signalLabel">時報: OFF</span></button>
         <button type="button" id="testBtn">テスト再生</button>
+        <button type="button" id="pcFullscreenBtn">PC全画面</button>
         <button type="button" id="hideUiBtn">UIを隠す</button>
     </div>
 
@@ -235,10 +255,12 @@
             const toggleSignalBtn = document.getElementById('toggleSignalBtn');
             const signalLabel = document.getElementById('signalLabel');
             const testBtn = document.getElementById('testBtn');
+            const pcFullscreenBtn = document.getElementById('pcFullscreenBtn');
             const hideUiBtn = document.getElementById('hideUiBtn');
             const restoreBtn = document.getElementById('restoreBtn');
             const restoreHint = document.getElementById('restoreHint');
             const toastEl = document.getElementById('toast');
+            const syncBadge = document.getElementById('syncBadge');
 
             let isSignalEnabled = false;
             let isForceHidden = false;
@@ -250,6 +272,11 @@
             let cursorHideTimer = null;
             let toastTimer = null;
             let testTimers = [];
+
+            // 端末時刻とのオフセット（ms）。0なら端末時刻そのまま、取得成功時にネット基準へ補正
+            let timeOffsetMs = 0;
+            let syncSource = 'local';
+            let isSyncing = false;
 
             function pad2(num) {
                 return String(num).padStart(2, '0');
@@ -450,6 +477,12 @@
                 } catch (_) {}
             }
 
+            function syncPcFullscreenLabel() {
+                const isFs = Boolean(document.fullscreenElement);
+                pcFullscreenBtn.classList.toggle('active', isFs);
+                pcFullscreenBtn.textContent = isFs ? '全画面解除' : 'PC全画面';
+            }
+
             function scheduleCursorHide() {
                 clearTimeout(cursorHideTimer);
                 cursorHideTimer = setTimeout(() => {
@@ -457,35 +490,255 @@
                 }, 2500);
             }
 
-            function resetUiHideTimer() {
-                clearTimeout(uiHideTimer);
+            // 現在の補正済みDateを返す（オフラインや失敗時は端末時刻にフォールバック）
+            function getSyncedNow() {
+                return new Date(Date.now() + timeOffsetMs);
+            }
+
+            function updateSyncBadge(text) {
+                if (syncBadge) {
+                    syncBadge.textContent = text;
+                }
+            }
+
+            // 外部時刻API（WorldTimeAPI / TimeAPI）からRTT考慮でオフセットを計算
+            async function fetchTimeFromEndpoint(url, parser, timeoutMs = 3500) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), timeoutMs);
+                const t0 = performance.now();
+                try {
+                    const res = await fetch(url, {
+                        cache: 'no-store',
+                        signal: controller.signal
+                    });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    const t1 = performance.now();
+                    const serverMs = parser(data);
+                    if (!Number.isFinite(serverMs)) throw new Error('Invalid server time');
+                    // 往復遅延の半分を補正して現在時刻を推定
+                    const estimatedNowMs = serverMs + (t1 - t0) / 2;
+                    return estimatedNowMs - Date.now();
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+
+            async function syncNetworkTime(notifyUser = false) {
+                if (isSyncing) return;
+                isSyncing = true;
+
+                // オフライン時は即座に端末時刻フォールバック
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    timeOffsetMs = 0;
+                    syncSource = 'offline-local';
+                    updateSyncBadge('時刻: オフライン（端末）');
+                    if (notifyUser) showToast('オフラインのため端末時刻で動作中');
+                    isSyncing = false;
+                    return;
+                }
+
+                const endpoints = [
+                    {
+                        name: 'WorldTimeAPI',
+                        url: 'https://worldtimeapi.org/api/timezone/Asia/Tokyo',
+                        parse: (d) => Date.parse(d.datetime)
+                    },
+                    {
+                        name: 'TimeAPI',
+                        url: 'https://timeapi.io/api/time/current/zone?timeZone=Asia%2FTokyo',
+                        parse: (d) => Date.parse(d.dateTime)
+                    }
+                ];
+
+                let synced = false;
+                for (const ep of endpoints) {
+                    try {
+                        const offset = await fetchTimeFromEndpoint(ep.url, ep.parse);
+                        timeOffsetMs = offset;
+                        syncSource = ep.name;
+                        const diffSec = (offset / 1000).toFixed(1);
+                        updateSyncBadge(`時刻: ${ep.name} (${diffSec >= 0 ? '+' : ''}${diffSec}s)`);
+                        if (notifyUser) showToast(`ネット時刻に同期しました（ズレ ${diffSec}秒）`);
+                        synced = true;
+                        break;
+                    } catch (_) {
+                        // 次のエンドポイントへフォールバック
+                    }
+                }
+
+                if (!synced) {
+                    // 通信失敗時は無理にズレを適用せず端末時刻へフォールバック
+                    timeOffsetMs = 0;
+                    syncSource = 'fallback-local';
+                    updateSyncBadge('時刻: 端末フォールバック');
+                    if (notifyUser) showToast('時刻取得に失敗したため端末時刻を使用中');
+                }
+
+                isSyncing = false;
+            }
+
+            // 起動時に1回同期し、オンライン復帰時＆10分ごとに再同期
+            syncNetworkTime(false);
+            setInterval(() => syncNetworkTime(false), 10 * 60 * 1000);
+            window.addEventListener('online', () => syncNetworkTime(true));
+            window.addEventListener('offline', () => {
+                timeOffsetMs = 0;
+                syncSource = 'offline-local';
+                updateSyncBadge('時刻: オフライン（端末）');
+                showToast('オフラインになりました（端末時刻へ切替）');
+            });
+
+            // コントロールバー自動フェード＆カーソル再表示
+            function showControlsTemporarily() {
                 if (isForceHidden) return;
+                controlsBar.classList.remove('faded');
+                restoreHint.classList.remove('visible');
+                clearTimeout(uiHideTimer);
                 uiHideTimer = setTimeout(() => {
                     controlsBar.classList.add('faded');
                     restoreHint.classList.add('visible');
                 }, 4000);
             }
 
-            function showControls() {
-                isForceHidden = false;
-                document.body.classList.remove('force-hidden');
-                controlsBar.classList.remove('faded');
-                restoreHint.classList.remove('visible');
-                resetUiHideTimer();
+            function setForceHidden(hidden) {
+                isForceHidden = hidden;
+                document.body.classList.toggle('force-hidden', hidden);
+                if (hidden) {
+                    controlsBar.classList.add('faded');
+                    restoreHint.classList.remove('visible');
+                    scheduleCursorHide();
+                    enterFullscreenSafely();
+                    showToast('UIを隠しました（ダブルタップ／右上UIで復帰）');
+                } else {
+                    clearTimeout(cursorHideTimer);
+                    document.body.classList.remove('cursor-hidden');
+                    showControlsTemporarily();
+                    showToast('UIを再表示しました');
+                }
             }
 
-            function forceHideControls() {
-                isForceHidden = true;
-                clearTimeout(uiHideTimer);
-                document.body.classList.add('force-hidden');
-                controlsBar.classList.add('faded');
-                restoreHint.classList.remove('visible');
-                enterFullscreenSafely();
-                scheduleCursorHide();
-            }
+            // 時報トグル
+            toggleSignalBtn.addEventListener('click', () => {
+                isSignalEnabled = !isSignalEnabled;
+                toggleSignalBtn.classList.toggle('active', isSignalEnabled);
+                signalLabel.textContent = isSignalEnabled ? '時報: ON' : '時報: OFF';
+                ensureAudioContext();
+                if (isSignalEnabled) {
+                    requestWakeLock(true);
+                    syncNetworkTime(false);
+                    showToast('時報をONにしました（スリープ防止も有効）');
+                } else {
+                    releaseWakeLock();
+                    showToast('時報をOFFにしました');
+                }
+                showControlsTemporarily();
+            });
 
-            function updateClock() {
-                const now = new Date();
+            // テスト再生（通常音×2 → 予告音×3 → ポーン）
+            testBtn.addEventListener('click', () => {
+                clearTestTimers();
+                ensureAudioContext();
+                requestWakeLock(false);
+                showToast('テスト再生: 通常音×2 → 予告音×3 → ポーン');
+                playNormalTick();
+                testTimers.push(setTimeout(() => playNormalTick(), 400));
+                testTimers.push(setTimeout(() => playPip(), 800));
+                testTimers.push(setTimeout(() => playPip(), 1450));
+                testTimers.push(setTimeout(() => playPip(), 2100));
+                testTimers.push(setTimeout(() => playPong(), 2750));
+                testTimers.push(setTimeout(() => announceTime(23, 59, 50), 2900));
+                showControlsTemporarily();
+            });
+
+            // PC全画面ボタン
+            pcFullscreenBtn.addEventListener('click', async () => {
+                ensureAudioContext();
+                requestWakeLock(false);
+                if (document.fullscreenElement) {
+                    await exitFullscreenSafely();
+                } else {
+                    await enterFullscreenSafely();
+                }
+                syncPcFullscreenLabel();
+                showControlsTemporarily();
+            });
+
+            document.addEventListener('fullscreenchange', syncPcFullscreenLabel);
+
+            // UIを隠すボタン
+            hideUiBtn.addEventListener('click', () => {
+                ensureAudioContext();
+                requestWakeLock(false);
+                setForceHidden(true);
+            });
+
+            // 右上UIボタンで復帰
+            restoreBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                setForceHidden(false);
+                exitFullscreenSafely();
+                syncPcFullscreenLabel();
+            });
+
+            // 画面タップ／ダブルタップ操作
+            document.getElementById('stage').addEventListener('click', (e) => {
+                if (e.target.closest('button')) return;
+                const now = Date.now();
+                const isDoubleTap = now - lastTapTime < 350;
+                lastTapTime = now;
+
+                ensureAudioContext();
+                if (isForceHidden) {
+                    if (isDoubleTap) {
+                        setForceHidden(false);
+                        exitFullscreenSafely();
+                        syncPcFullscreenLabel();
+                    } else {
+                        showToast('ダブルタップまたは右上のUIで復帰');
+                    }
+                    return;
+                }
+                showControlsTemporarily();
+            });
+
+            // PCマウス操作でカーソル再表示＆放置タイマーリセット
+            ['mousemove', 'mousedown', 'keydown', 'touchstart'].forEach((evt) => {
+                document.addEventListener(evt, (e) => {
+                    if (evt === 'mousemove' || evt === 'mousedown') {
+                        document.body.classList.remove('cursor-hidden');
+                        if (isForceHidden) scheduleCursorHide();
+                    }
+                    if (!isForceHidden && e.target && !e.target.closest('#controlsBar')) {
+                        showControlsTemporarily();
+                    }
+                }, { passive: true });
+            });
+
+            // タブ復帰時にWake Lock再取得＆AudioContext再開
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    if (audioCtx && audioCtx.state === 'suspended') {
+                        audioCtx.resume().catch(() => {});
+                    }
+                    if (isSignalEnabled) {
+                        requestWakeLock(false);
+                    }
+                    syncNetworkTime(false);
+                }
+            });
+
+            // 左上バッジタップで手動再同期
+            syncBadge.style.pointerEvents = 'auto';
+            syncBadge.style.cursor = 'pointer';
+            syncBadge.addEventListener('click', () => {
+                showToast('時刻を再同期しています…');
+                syncNetworkTime(true);
+            });
+
+            // 描画＆時報ループ（getSyncedNow() を使ってズレ補正を反映）
+            function renderClock() {
+                const now = getSyncedNow();
                 const h = now.getHours();
                 const m = now.getMinutes();
                 const s = now.getSeconds();
@@ -494,19 +747,19 @@
                 mmEl.textContent = pad2(m);
                 ssEl.textContent = pad2(s);
 
-                yearEl.textContent = String(now.getFullYear());
-                monthEl.textContent = pad2(now.getMonth() + 1);
-                dayEl.textContent = pad2(now.getDate());
+                yearEl.textContent = now.getFullYear();
+                monthEl.textContent = now.getMonth() + 1;
+                dayEl.textContent = now.getDate();
                 dowEl.textContent = `(${DOW[now.getDay()]})`;
 
                 if (s !== lastSecond) {
                     lastSecond = s;
                     if (isSignalEnabled) {
-                        const mod = s % 10;
-                        if (mod === 0) {
+                        const mod10 = s % 10;
+                        if (mod10 === 0) {
                             playPong();
-                            setTimeout(() => announceTime(h, m, s), 260);
-                        } else if (mod >= 7) {
+                            announceTime(h, m, s);
+                        } else if (mod10 >= 7) {
                             playPip();
                         } else {
                             playNormalTick();
@@ -515,99 +768,8 @@
                 }
             }
 
-            toggleSignalBtn.addEventListener('click', () => {
-                isSignalEnabled = !isSignalEnabled;
-                if (isSignalEnabled) {
-                    ensureAudioContext();
-                    requestWakeLock(false);
-                    toggleSignalBtn.classList.add('active');
-                    signalLabel.textContent = '時報: ON';
-                    showToast('時報をONにしました（スリープ防止も有効化）');
-                } else {
-                    toggleSignalBtn.classList.remove('active');
-                    signalLabel.textContent = '時報: OFF';
-                    showToast('時報をOFFにしました');
-                }
-                resetUiHideTimer();
-            });
-
-            testBtn.addEventListener('click', () => {
-                ensureAudioContext();
-                requestWakeLock(false);
-                clearTestTimers();
-                showToast('テスト再生: 通常音×2 → 予告音×3 → ポーン');
-
-                playNormalTick();
-                testTimers.push(setTimeout(() => playNormalTick(), 1000));
-                testTimers.push(setTimeout(() => playPip(), 2000));
-                testTimers.push(setTimeout(() => playPip(), 3000));
-                testTimers.push(setTimeout(() => playPip(), 4000));
-                testTimers.push(setTimeout(() => {
-                    const now = new Date();
-                    playPong();
-                    testTimers.push(setTimeout(() => {
-                        announceTime(now.getHours(), now.getMinutes(), now.getSeconds());
-                    }, 280));
-                }, 5000));
-                resetUiHideTimer();
-            });
-
-            hideUiBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                requestWakeLock(false);
-                forceHideControls();
-            });
-
-            restoreBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                showControls();
-                exitFullscreenSafely();
-            });
-
-            ['mousemove', 'mousedown', 'touchstart', 'keydown'].forEach(eventName => {
-                window.addEventListener(eventName, (e) => {
-                    if (eventName === 'mousedown' || eventName === 'touchstart') {
-                        requestWakeLock(false);
-                    }
-                    if (eventName === 'mousemove') {
-                        document.body.classList.remove('cursor-hidden');
-                        scheduleCursorHide();
-                    }
-                    if (isForceHidden) {
-                        if (eventName === 'touchstart') {
-                            const now = Date.now();
-                            if (now - lastTapTime < 320) {
-                                showControls();
-                                exitFullscreenSafely();
-                            }
-                            lastTapTime = now;
-                        }
-                        return;
-                    }
-                    if (e.target !== hideUiBtn) {
-                        showControls();
-                    }
-                }, { passive: true });
-            });
-
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') {
-                    requestWakeLock(false);
-                }
-            });
-
-            window.addEventListener('pagehide', () => {
-                releaseWakeLock();
-            });
-
-            if ('speechSynthesis' in window) {
-                window.speechSynthesis.getVoices();
-            }
-
-            requestWakeLock(false);
-            updateClock();
-            setInterval(updateClock, 100);
-            resetUiHideTimer();
+            renderClock();
+            setInterval(renderClock, 100);
         })();
     </script>
 </body>
