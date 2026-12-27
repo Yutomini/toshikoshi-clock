@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>年越しカウントダウン時計</title>
+    <style>
+        :root {
+            --bg: #05070b;
+            --fg: #f4f7fb;
+            --muted: #8fa0b5;
+            --accent: #38bdf8;
+            --panel: rgba(15, 23, 42, 0.84);
+            --border: rgba(148, 163, 184, 0.25);
+        }
+
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            -webkit-touch-callout: none;
+            user-select: none;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            background: var(--bg);
+            color: var(--fg);
+            font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif;
+        }
+
+        body.cursor-hidden,
+        body.cursor-hidden * {
+            cursor: none !important;
+        }
+
+        .stage {
+            position: relative;
+            width: 100%;
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding:
+                calc(16px + env(safe-area-inset-top))
+                calc(16px + env(safe-area-inset-right))
+                calc(16px + env(safe-area-inset-bottom))
+                calc(16px + env(safe-area-inset-left));
+        }
+
+        .clock-box {
+            display: grid;
+            grid-template-columns: 2.3ch 0.7ch 2.3ch 0.7ch 2.3ch;
+            align-items: center;
+            justify-items: center;
+            font-variant-numeric: tabular-nums;
+            font-size: clamp(3.4rem, 15vw, 11.5rem);
+            font-weight: 700;
+            line-height: 1;
+            letter-spacing: -0.02em;
+        }
+
+        .colon {
+            color: var(--muted);
+            transform: translateY(-0.06em);
+        }
+
+        .date-box {
+            margin-top: clamp(14px, 3vh, 36px);
+            display: grid;
+            grid-template-columns: 4.4ch 1.4ch 2.4ch 1.4ch 2.4ch 1.4ch 3.8ch;
+            align-items: center;
+            justify-items: center;
+            font-variant-numeric: tabular-nums;
+            font-size: clamp(1.05rem, 3.6vw, 2.5rem);
+            color: var(--muted);
+        }
+
+        .controls {
+            position: fixed;
+            left: 50%;
+            bottom: calc(20px + env(safe-area-inset-bottom));
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            justify-content: center;
+            padding: 10px 14px;
+            border-radius: 999px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            backdrop-filter: blur(10px);
+            transition: opacity 0.35s ease, transform 0.35s ease;
+            z-index: 20;
+        }
+
+        .controls.faded {
+            opacity: 0;
+            pointer-events: none;
+            transform: translate(-50%, 12px);
+        }
+
+        body.force-hidden .controls,
+        body.force-hidden .restore-hint {
+            display: none !important;
+        }
+
+        button {
+            appearance: none;
+            border: 1px solid var(--border);
+            background: rgba(30, 41, 59, 0.9);
+            color: var(--fg);
+            padding: 10px 16px;
+            border-radius: 999px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        button.active {
+            border-color: var(--accent);
+            background: rgba(56, 189, 248, 0.2);
+            color: #e0f2fe;
+        }
+
+        .restore-hint {
+            position: fixed;
+            bottom: calc(14px + env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 0.8rem;
+            color: rgba(148, 163, 184, 0.65);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.25s ease;
+            z-index: 15;
+        }
+
+        .restore-hint.visible {
+            opacity: 1;
+        }
+
+        .restore-btn {
+            display: none;
+            position: fixed;
+            top: calc(10px + env(safe-area-inset-top));
+            right: calc(10px + env(safe-area-inset-right));
+            width: 34px;
+            height: 34px;
+            padding: 0;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            background: rgba(15, 23, 42, 0.25);
+            border-color: rgba(148, 163, 184, 0.16);
+            color: rgba(244, 247, 251, 0.45);
+            z-index: 30;
+        }
+
+        body.force-hidden .restore-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .toast {
+            position: fixed;
+            top: calc(18px + env(safe-area-inset-top));
+            left: 50%;
+            transform: translateX(-50%) translateY(-12px);
+            padding: 8px 16px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.92);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            font-size: 0.88rem;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.25s ease, transform 0.25s ease;
+            z-index: 40;
+        }
+
+        .toast.show {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+
+        .sync-badge {
+            position: fixed;
+            top: calc(12px + env(safe-area-inset-top));
+            left: calc(12px + env(safe-area-inset-left));
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            color: rgba(148, 163, 184, 0.78);
+            background: rgba(15, 23, 42, 0.45);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            z-index: 15;
+            pointer-events: none;
+        }
+
+        body.force-hidden .sync-badge {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="sync-badge" id="syncBadge">時刻: 端末同期中</div>
+    <main class="stage" id="stage">
+        <div class="clock-box" aria-label="現在時刻">
+            <span id="hh">00</span>
+            <span class="colon">:</span>
+            <span id="mm">00</span>
+            <span class="colon">:</span>
+            <span id="ss">00</span>
+        </div>
+        <div class="date-box" aria-label="現在の日付">
+            <span id="year">2026</span>
+            <span>年</span>
+            <span id="month">12</span>
+            <span>月</span>
+            <span id="day">27</span>
+            <span>日</span>
+            <span id="dow">(日)</span>
+        </div>
+    </main>
+
+    <div class="controls" id="controlsBar">
+        <button type="button" id="toggleSignalBtn"><span id="signalLabel">時報: OFF</span></button>
+        <button type="button" id="testBtn">テスト再生</button>
+        <button type="button" id="pcFullscreenBtn">PC全画面</button>
+        <button type="button" id="hideUiBtn">UIを隠す</button>
+    </div>
+
+    <div class="restore-hint" id="restoreHint">操作するとコントロールバーを再表示します</div>
+    <button type="button" class="restore-btn" id="restoreBtn" title="UIを再表示">UI</button>
+    <div class="toast" id="toast"></div>
+
+    <script>
+        (function () {
+            const DOW = ['日', '月', '火', '水', '木', '金', '土'];
+
+            const hhEl = document.getElementById('hh');
+            const mmEl = document.getElementById('mm');
+            const ssEl = document.getElementById('ss');
+            const yearEl = document.getElementById('year');
+            const monthEl = document.getElementById('month');
+            const dayEl = document.getElementById('day');
+            const dowEl = document.getElementById('dow');
+
+            const controlsBar = document.getElementById('controlsBar');
+            const toggleSignalBtn = document.getElementById('toggleSignalBtn');
+            const signalLabel = document.getElementById('signalLabel');
+            const testBtn = document.getElementById('testBtn');
+            const pcFullscreenBtn = document.getElementById('pcFullscreenBtn');
+            const hideUiBtn = document.getElementById('hideUiBtn');
+            const restoreBtn = document.getElementById('restoreBtn');
+            const restoreHint = document.getElementById('restoreHint');
+            const toastEl = document.getElementById('toast');
+            const syncBadge = document.getElementById('syncBadge');
+
+            let isSignalEnabled = false;
+            let isForceHidden = false;
+            let lastTapTime = 0;
+            let wakeLockSentinel = null;
+            let audioCtx = null;
+            let lastSecond = -1;
+            let uiHideTimer = null;
+            let cursorHideTimer = null;
+            let toastTimer = null;
+            let testTimers = [];
+
+            // 端末時刻とのオフセット（ms）。0なら端末時刻そのまま、取得成功時にネット基準へ補正
+            let timeOffsetMs = 0;
+            let syncSource = 'local';
+            let isSyncing = false;
+
+            function pad2(num) {
+                return String(num).padStart(2, '0');
+            }
+
+            function showToast(message) {
+                toastEl.textContent = message;
+                toastEl.classList.add('show');
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => {
+                    toastEl.classList.remove('show');
+                }, 2200);
+            }
+
+            function ensureAudioContext() {
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextClass) return null;
+                if (!audioCtx) {
+                    audioCtx = new AudioContextClass();
+                }
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume().catch(() => {});
+                }
+                return audioCtx;
+            }
+
+            // 通常秒（末尾1〜6）: 歯切れの良いクリック音
+            function playNormalTick() {
+                const ctx = ensureAudioContext();
+                if (!ctx) return;
+                const now = ctx.currentTime;
+                const osc = ctx.createOscillator();
+                const filter = ctx.createBiquadFilter();
+                const gain = ctx.createGain();
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(1320, now);
+                filter.type = 'bandpass';
+                filter.frequency.setValueAtTime(1900, now);
+                filter.Q.setValueAtTime(1.4, now);
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.exponentialRampToValueAtTime(0.38, now + 0.003);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+                osc.connect(filter);
+                filter.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.085);
+            }
+
+            // 3秒前予告（末尾7, 8, 9）: 約0.5秒の電子音「ピッーー」
+            function playPip() {
+                const ctx = ensureAudioContext();
+                if (!ctx) return;
+                const now = ctx.currentTime;
+                const osc = ctx.createOscillator();
+                const overOsc = ctx.createOscillator();
+                const filter = ctx.createBiquadFilter();
+                const gain = ctx.createGain();
+                const overGain = ctx.createGain();
+
+                // 途切れにくい電子音（矩形波＋高調波の薄づけ・音量は控えめ）
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(880, now);
+
+                overOsc.type = 'triangle';
+                overOsc.frequency.setValueAtTime(1760, now);
+
+                filter.type = 'lowpass';
+                filter.frequency.setValueAtTime(2800, now);
+
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.exponentialRampToValueAtTime(0.13, now + 0.008);
+                gain.gain.setValueAtTime(0.11, now + 0.40);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.50);
+
+                overGain.gain.setValueAtTime(0.001, now);
+                overGain.gain.exponentialRampToValueAtTime(0.04, now + 0.008);
+                overGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+
+                osc.connect(filter);
+                overOsc.connect(overGain);
+                overGain.connect(filter);
+                filter.connect(gain);
+                gain.connect(ctx.destination);
+
+                osc.start(now);
+                overOsc.start(now);
+                osc.stop(now + 0.52);
+                overOsc.stop(now + 0.52);
+            }
+
+            // 10秒ごとの時報（末尾0）: 芯と伸びのある「ポーン」
+            function playPong() {
+                const ctx = ensureAudioContext();
+                if (!ctx) return;
+                const now = ctx.currentTime;
+
+                const mainOsc = ctx.createOscillator();
+                const overOsc = ctx.createOscillator();
+                const subOsc = ctx.createOscillator();
+                const mainGain = ctx.createGain();
+                const overGain = ctx.createGain();
+                const subGain = ctx.createGain();
+
+                mainOsc.type = 'triangle';
+                mainOsc.frequency.setValueAtTime(987.77, now);
+                mainGain.gain.setValueAtTime(0.001, now);
+                mainGain.gain.exponentialRampToValueAtTime(0.45, now + 0.008);
+                mainGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.85);
+
+                overOsc.type = 'sine';
+                overOsc.frequency.setValueAtTime(1975.53, now);
+                overGain.gain.setValueAtTime(0.001, now);
+                overGain.gain.exponentialRampToValueAtTime(0.18, now + 0.006);
+                overGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
+
+                subOsc.type = 'sine';
+                subOsc.frequency.setValueAtTime(493.88, now);
+                subGain.gain.setValueAtTime(0.001, now);
+                subGain.gain.exponentialRampToValueAtTime(0.16, now + 0.01);
+                subGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.55);
+
+                mainOsc.connect(mainGain);
+                overOsc.connect(overGain);
+                subOsc.connect(subGain);
+                mainGain.connect(ctx.destination);
+                overGain.connect(ctx.destination);
+                subGain.connect(ctx.destination);
+
+                mainOsc.start(now);
+                overOsc.start(now);
+                subOsc.start(now);
+                mainOsc.stop(now + 1.9);
+                overOsc.stop(now + 1.0);
+                subOsc.stop(now + 1.6);
+            }
+
+            function announceTime(h, m, s) {
+                if (!('speechSynthesis' in window)) return;
+                try {
+                    window.speechSynthesis.cancel();
+                    const utter = new SpeechSynthesisUtterance(`${h}時${m}分${s}秒です`);
+                    utter.lang = 'ja-JP';
+                    utter.rate = 1.05;
+                    utter.volume = 1.0;
+                    window.speechSynthesis.speak(utter);
+                } catch (_) {}
+            }
+
+            function clearTestTimers() {
+                testTimers.forEach(id => clearTimeout(id));
+                testTimers = [];
+            }
+
+            // Screen Wake Lock API で画面スリープを防止
+            async function requestWakeLock(notifyOnError = false) {
+                try {
+                    if (!('wakeLock' in navigator) || typeof navigator.wakeLock.request !== 'function') {
+                        if (notifyOnError) showToast('このブラウザはスリープ防止に非対応です');
+                        return;
+                    }
+                    if (wakeLockSentinel && !wakeLockSentinel.released) return;
+                    wakeLockSentinel = await navigator.wakeLock.request('screen');
+                    wakeLockSentinel.addEventListener('release', () => {
+                        wakeLockSentinel = null;
+                    });
+                } catch (err) {
+                    console.warn('WakeLock request failed:', err);
+                    if (notifyOnError) showToast('スリープ防止を有効化できませんでした');
+                }
+            }
+
+            async function releaseWakeLock() {
+                try {
+                    if (wakeLockSentinel && !wakeLockSentinel.released) {
+                        await wakeLockSentinel.release();
+                    }
+                } catch (err) {
+                    console.warn('WakeLock release failed:', err);
+                } finally {
+                    wakeLockSentinel = null;
+                }
+            }
+
+            async function enterFullscreenSafely() {
+                try {
+                    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+                        await document.documentElement.requestFullscreen();
+                    }
+                } catch (_) {}
+            }
+
+            async function exitFullscreenSafely() {
+                try {
+                    if (document.fullscreenElement && document.exitFullscreen) {
+                        await document.exitFullscreen();
+                    }
+                } catch (_) {}
+            }
+
+            function syncPcFullscreenLabel() {
+                const isFs = Boolean(document.fullscreenElement);
+                pcFullscreenBtn.classList.toggle('active', isFs);
+                pcFullscreenBtn.textContent = isFs ? '全画面解除' : 'PC全画面';
+            }
+
+            function scheduleCursorHide() {
+                clearTimeout(cursorHideTimer);
+                cursorHideTimer = setTimeout(() => {
+                    document.body.classList.add('cursor-hidden');
+                }, 2500);
+            }
+
+            // 現在の補正済みDateを返す（オフラインや失敗時は端末時刻にフォールバック）
+            function getSyncedNow() {
+                return new Date(Date.now() + timeOffsetMs);
+            }
+
+            function updateSyncBadge(text) {
+                if (syncBadge) {
+                    syncBadge.textContent = text;
+                }
+            }
+
+            // 外部時刻API（WorldTimeAPI / TimeAPI）からRTT考慮でオフセットを計算
+            async function fetchTimeFromEndpoint(url, parser, timeoutMs = 3500) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), timeoutMs);
+                const t0 = performance.now();
+                try {
+                    const res = await fetch(url, {
+                        cache: 'no-store',
+                        signal: controller.signal
+                    });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    const t1 = performance.now();
+                    const serverMs = parser(data);
+                    if (!Number.isFinite(serverMs)) throw new Error('Invalid server time');
+                    // 往復遅延の半分を補正して現在時刻を推定
+                    const estimatedNowMs = serverMs + (t1 - t0) / 2;
+                    return estimatedNowMs - Date.now();
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+
+            async function syncNetworkTime(notifyUser = false) {
+                if (isSyncing) return;
+                isSyncing = true;
+
+                // オフライン時は即座に端末時刻フォールバック
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    timeOffsetMs = 0;
+                    syncSource = 'offline-local';
+                    updateSyncBadge('時刻: オフライン（端末）');
+                    if (notifyUser) showToast('オフラインのため端末時刻で動作中');
+                    isSyncing = false;
+                    return;
+                }
+
+                const endpoints = [
+                    {
+                        name: 'WorldTimeAPI',
+                        url: 'https://worldtimeapi.org/api/timezone/Asia/Tokyo',
+                        parse: (d) => Date.parse(d.datetime)
+                    },
+                    {
+                        name: 'TimeAPI',
+                        url: 'https://timeapi.io/api/time/current/zone?timeZone=Asia%2FTokyo',
+                        parse: (d) => Date.parse(d.dateTime)
+                    }
+                ];
+
+                let synced = false;
+                for (const ep of endpoints) {
+                    try {
+                        const offset = await fetchTimeFromEndpoint(ep.url, ep.parse);
+                        timeOffsetMs = offset;
+                        syncSource = ep.name;
+                        const diffSec = (offset / 1000).toFixed(1);
+                        updateSyncBadge(`時刻: ${ep.name} (${diffSec >= 0 ? '+' : ''}${diffSec}s)`);
+                        if (notifyUser) showToast(`ネット時刻に同期しました（ズレ ${diffSec}秒）`);
+                        synced = true;
+                        break;
+                    } catch (_) {
+                        // 次のエンドポイントへフォールバック
+                    }
+                }
+
+                if (!synced) {
+                    // 通信失敗時は無理にズレを適用せず端末時刻へフォールバック
+                    timeOffsetMs = 0;
+                    syncSource = 'fallback-local';
+                    updateSyncBadge('時刻: 端末フォールバック');
+                    if (notifyUser) showToast('時刻取得に失敗したため端末時刻を使用中');
+                }
+
+                isSyncing = false;
+            }
+
+            // 起動時に1回同期し、オンライン復帰時＆10分ごとに再同期
+            syncNetworkTime(false);
+            setInterval(() => syncNetworkTime(false), 10 * 60 * 1000);
+            window.addEventListener('online', () => syncNetworkTime(true));
+            window.addEventListener('offline', () => {
+                timeOffsetMs = 0;
+                syncSource = 'offline-local';
+                updateSyncBadge('時刻: オフライン（端末）');
+                showToast('オフラインになりました（端末時刻へ切替）');
+            });
+
+            // コントロールバー自動フェード＆カーソル再表示
+            function showControlsTemporarily() {
+                if (isForceHidden) return;
+                controlsBar.classList.remove('faded');
+                restoreHint.classList.remove('visible');
+                clearTimeout(uiHideTimer);
+                uiHideTimer = setTimeout(() => {
+                    controlsBar.classList.add('faded');
+                    restoreHint.classList.add('visible');
+                }, 4000);
+            }
+
+            function setForceHidden(hidden) {
+                isForceHidden = hidden;
+                document.body.classList.toggle('force-hidden', hidden);
+                if (hidden) {
+                    controlsBar.classList.add('faded');
+                    restoreHint.classList.remove('visible');
+                    scheduleCursorHide();
+                    enterFullscreenSafely();
+                    showToast('UIを隠しました（ダブルタップ／右上UIで復帰）');
+                } else {
+                    clearTimeout(cursorHideTimer);
+                    document.body.classList.remove('cursor-hidden');
+                    showControlsTemporarily();
+                    showToast('UIを再表示しました');
+                }
+            }
+
+            // 時報トグル
+            toggleSignalBtn.addEventListener('click', () => {
+                isSignalEnabled = !isSignalEnabled;
+                toggleSignalBtn.classList.toggle('active', isSignalEnabled);
+                signalLabel.textContent = isSignalEnabled ? '時報: ON' : '時報: OFF';
+                ensureAudioContext();
+                if (isSignalEnabled) {
+                    requestWakeLock(true);
+                    syncNetworkTime(false);
+                    showToast('時報をONにしました（スリープ防止も有効）');
+                } else {
+                    releaseWakeLock();
+                    showToast('時報をOFFにしました');
+                }
+                showControlsTemporarily();
+            });
+
+            // テスト再生（通常音×2 → 予告音×3 → ポーン）
+            testBtn.addEventListener('click', () => {
+                clearTestTimers();
+                ensureAudioContext();
+                requestWakeLock(false);
+                showToast('テスト再生: 通常音×2 → 予告音×3 → ポーン');
+                playNormalTick();
+                testTimers.push(setTimeout(() => playNormalTick(), 400));
+                testTimers.push(setTimeout(() => playPip(), 800));
+                testTimers.push(setTimeout(() => playPip(), 1450));
+                testTimers.push(setTimeout(() => playPip(), 2100));
+                testTimers.push(setTimeout(() => playPong(), 2750));
+                testTimers.push(setTimeout(() => announceTime(23, 59, 50), 2900));
+                showControlsTemporarily();
+            });
+
+            // PC全画面ボタン
+            pcFullscreenBtn.addEventListener('click', async () => {
+                ensureAudioContext();
+                requestWakeLock(false);
+                if (document.fullscreenElement) {
+                    await exitFullscreenSafely();
+                } else {
+                    await enterFullscreenSafely();
+                }
+                syncPcFullscreenLabel();
+                showControlsTemporarily();
+            });
+
+            document.addEventListener('fullscreenchange', syncPcFullscreenLabel);
+
+            // UIを隠すボタン
+            hideUiBtn.addEventListener('click', () => {
+                ensureAudioContext();
+                requestWakeLock(false);
+                setForceHidden(true);
+            });
+
+            // 右上UIボタンで復帰
+            restoreBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                setForceHidden(false);
+                exitFullscreenSafely();
+                syncPcFullscreenLabel();
+            });
+
+            // 画面タップ／ダブルタップ操作
+            document.getElementById('stage').addEventListener('click', (e) => {
+                if (e.target.closest('button')) return;
+                const now = Date.now();
+                const isDoubleTap = now - lastTapTime < 350;
+                lastTapTime = now;
+
+                ensureAudioContext();
+                if (isForceHidden) {
+                    if (isDoubleTap) {
+                        setForceHidden(false);
+                        exitFullscreenSafely();
+                        syncPcFullscreenLabel();
+                    } else {
+                        showToast('ダブルタップまたは右上のUIで復帰');
+                    }
+                    return;
+                }
+                showControlsTemporarily();
+            });
+
+            // PCマウス操作でカーソル再表示＆放置タイマーリセット
+            ['mousemove', 'mousedown', 'keydown', 'touchstart'].forEach((evt) => {
+                document.addEventListener(evt, (e) => {
+                    if (evt === 'mousemove' || evt === 'mousedown') {
+                        document.body.classList.remove('cursor-hidden');
+                        if (isForceHidden) scheduleCursorHide();
+                    }
+                    if (!isForceHidden && e.target && !e.target.closest('#controlsBar')) {
+                        showControlsTemporarily();
+                    }
+                }, { passive: true });
+            });
+
+            // タブ復帰時にWake Lock再取得＆AudioContext再開
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    if (audioCtx && audioCtx.state === 'suspended') {
+                        audioCtx.resume().catch(() => {});
+                    }
+                    if (isSignalEnabled) {
+                        requestWakeLock(false);
+                    }
+                    syncNetworkTime(false);
+                }
+            });
+
+            // 左上バッジタップで手動再同期
+            syncBadge.style.pointerEvents = 'auto';
+            syncBadge.style.cursor = 'pointer';
+            syncBadge.addEventListener('click', () => {
+                showToast('時刻を再同期しています…');
+                syncNetworkTime(true);
+            });
+
+            // 描画＆時報ループ（getSyncedNow() を使ってズレ補正を反映）
+            function renderClock() {
+                const now = getSyncedNow();
+                const h = now.getHours();
+                const m = now.getMinutes();
+                const s = now.getSeconds();
+
+                hhEl.textContent = pad2(h);
+                mmEl.textContent = pad2(m);
+                ssEl.textContent = pad2(s);
+
+                yearEl.textContent = now.getFullYear();
+                monthEl.textContent = now.getMonth() + 1;
+                dayEl.textContent = now.getDate();
+                dowEl.textContent = `(${DOW[now.getDay()]})`;
+
+                if (s !== lastSecond) {
+                    lastSecond = s;
+                    if (isSignalEnabled) {
+                        const mod10 = s % 10;
+                        if (mod10 === 0) {
+                            playPong();
+                            announceTime(h, m, s);
+                        } else if (mod10 >= 7) {
+                            playPip();
+                        } else {
+                            playNormalTick();
+                        }
+                    }
+                }
+            }
+
+            renderClock();
+            setInterval(renderClock, 100);
+        })();
+    </script>
+</body>
+</html>
